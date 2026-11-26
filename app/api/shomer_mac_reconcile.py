@@ -160,19 +160,33 @@ def reconcile_once() -> list[dict]:
             nueva_ip = scan.get(mac)
             if nueva_ip and nueva_ip != r["ip_address"]:
                 vieja_ip = r["ip_address"]
-                conn.execute(
-                    "UPDATE devices SET ip_address=?, updated_at=datetime('now') WHERE id=?",
-                    (nueva_ip, r["id"]),
-                )
+                try:
+                    conn.execute(
+                        "UPDATE devices SET ip_address=?, updated_at=datetime('now') WHERE id=?",
+                        (nueva_ip, r["id"]),
+                    )
+                    conn.execute(
+                        "INSERT INTO mac_reconcile_log (fuente, name, mac, ip_vieja, ip_nueva) "
+                        "VALUES (?, ?, ?, ?, ?)",
+                        ("Guardian", r["name"], mac, vieja_ip, nueva_ip),
+                    )
+                    conn.commit()
+                except Exception as e:
+                    # Una fila en conflicto (p. ej. la IP nueva ya la tiene otro
+                    # registro viejo) no debe botar la corrida entera -- se salta
+                    # esta y se sigue con las demás, igual que antes del fix
+                    # quedaban TODAS sin aplicar por un solo choque.
+                    conn.rollback()
+                    logger.warning(
+                        "mac_reconcile: Guardian %s (MAC %s) IP %s -> %s "
+                        "NO se pudo aplicar (%s) -- se salta, no bloquea a los demás",
+                        r["name"], mac, vieja_ip, nueva_ip, e,
+                    )
+                    continue
                 cambios.append({
                     "fuente": "Guardian", "name": r["name"], "mac": mac,
                     "ip_vieja": vieja_ip, "ip_nueva": nueva_ip,
                 })
-                conn.execute(
-                    "INSERT INTO mac_reconcile_log (fuente, name, mac, ip_vieja, ip_nueva) "
-                    "VALUES (?, ?, ?, ?, ?)",
-                    ("Guardian", r["name"], mac, vieja_ip, nueva_ip),
-                )
                 logger.warning(
                     "mac_reconcile: Guardian %s (MAC %s) IP %s -> %s "
                     "(misma MAC vista en otra IP por barrido propio)",
@@ -191,23 +205,31 @@ def reconcile_once() -> list[dict]:
             nueva_ip = scan.get(mac)
             if nueva_ip and nueva_ip != r["ip"]:
                 vieja_ip = r["ip"]
-                conn.execute("UPDATE infra_devices SET ip=? WHERE id=?", (nueva_ip, r["id"]))
+                try:
+                    conn.execute("UPDATE infra_devices SET ip=? WHERE id=?", (nueva_ip, r["id"]))
+                    conn.execute(
+                        "INSERT INTO mac_reconcile_log (fuente, name, mac, ip_vieja, ip_nueva) "
+                        "VALUES (?, ?, ?, ?, ?)",
+                        ("Inframonitor", r["name"], mac, vieja_ip, nueva_ip),
+                    )
+                    conn.commit()
+                except Exception as e:
+                    conn.rollback()
+                    logger.warning(
+                        "mac_reconcile: Inframonitor %s (MAC %s) IP %s -> %s "
+                        "NO se pudo aplicar (%s) -- se salta, no bloquea a los demás",
+                        r["name"], mac, vieja_ip, nueva_ip, e,
+                    )
+                    continue
                 cambios.append({
                     "fuente": "Inframonitor", "name": r["name"], "mac": mac,
                     "ip_vieja": vieja_ip, "ip_nueva": nueva_ip,
                 })
-                conn.execute(
-                    "INSERT INTO mac_reconcile_log (fuente, name, mac, ip_vieja, ip_nueva) "
-                    "VALUES (?, ?, ?, ?, ?)",
-                    ("Inframonitor", r["name"], mac, vieja_ip, nueva_ip),
-                )
                 logger.warning(
                     "mac_reconcile: Inframonitor %s (MAC %s) IP %s -> %s "
                     "(misma MAC vista en otra IP por barrido propio)",
                     r["name"], mac, vieja_ip, nueva_ip,
                 )
-
-        conn.commit()
 
     return cambios
 
