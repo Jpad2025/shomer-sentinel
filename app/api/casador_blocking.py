@@ -286,6 +286,39 @@ async def execute_hunter_block(
                 "skipped": True,
                 "detail": "IP interna del sitio; Hunter solo autobloquea externas (política only_external). Use bloqueo manual si es intencional.",
             }
+        # 1 dic 2026 (auditoría de código): el camino Wazuh nunca aplicaba
+        # estas dos protecciones -- las mismas que se crearon justo después
+        # del incidente del 8 sep 2026 (Hunter bloqueó 8.8.8.8/8.8.4.4 y el
+        # hotel se quedó sin DNS). Solo el camino "auto" las tenía. Sin esto,
+        # conectar Wazuh en un sitio nuevo puede repetir el mismo apagón.
+        critica = _es_infra_critica(ip)
+        if critica:
+            return {
+                "success": False,
+                "skipped": True,
+                "detail": (
+                    f"IP de infraestructura crítica ({critica}): nunca se autobloquea. "
+                    "Cortarla dejaría al sitio sin servicio. Use bloqueo manual si "
+                    "realmente lo requiere."
+                ),
+            }
+        ruido = _firma_es_ruido(alert_signature)
+        if ruido:
+            return {
+                "success": False,
+                "skipped": True,
+                "detail": (
+                    f"Regla informativa/de protocolo ({ruido}): no justifica bloquear. "
+                    "Se registra el evento, no se corta el tráfico."
+                ),
+            }
+        sev_i_wazuh = _to_int(severity, 3)
+        if sev_i_wazuh > int(policy["min_severity"]):
+            return {
+                "success": False,
+                "skipped": True,
+                "detail": f"Severidad fuera de política (min <= {policy['min_severity']})",
+            }
 
     # Defensa en backend: el autobloqueo NO depende solo del frontend.
     if blocked_by == "auto":
