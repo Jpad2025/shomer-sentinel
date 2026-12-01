@@ -938,14 +938,26 @@ def phase3_wmi(ip: str, user: str, password: str, domain: str, timeout_sec: Opti
                 except Exception:
                     pass
 
-        with _cf.ThreadPoolExecutor(max_workers=1) as ex:
-            fut = ex.submit(_do_wmi_dcom)
-            try:
-                data = fut.result(timeout=t)
-            except _cf.TimeoutError:
-                _log().warning("[WARNING] Host %s timeout in Extractor (WMI DCOM)", ip)
-                out["wmi_status"] = "ERROR: timeout (%ds)" % t
-                return out
+        # 1 dic 2026 (auditoría de código): antes esto era "with
+        # ThreadPoolExecutor(...) as ex:" -- al hacer return dentro del
+        # with, Python llama ex.__exit__(), que hace shutdown(wait=True)
+        # y ESPERA a que el hilo de _do_wmi_dcom termine solo, aunque ya
+        # hayamos decidido que se agotó el tiempo. Si el firewall deja
+        # pasar el handshake TCP pero no el resto del tráfico RPC (típico
+        # en una instalación nueva mal configurada), el hilo puede quedar
+        # esperando indefinidamente y el "timeout" de t segundos en
+        # realidad tardaba hasta 1 hora (el límite externo del escaneo).
+        # shutdown(wait=False) abandona el hilo sin esperarlo.
+        ex = _cf.ThreadPoolExecutor(max_workers=1)
+        fut = ex.submit(_do_wmi_dcom)
+        try:
+            data = fut.result(timeout=t)
+        except _cf.TimeoutError:
+            _log().warning("[WARNING] Host %s timeout in Extractor (WMI DCOM)", ip)
+            out["wmi_status"] = "ERROR: timeout (%ds)" % t
+            ex.shutdown(wait=False)
+            return out
+        ex.shutdown(wait=False)
 
         parsed = _parse_wmi_powershell_strict(json.dumps(data))
         if parsed:
