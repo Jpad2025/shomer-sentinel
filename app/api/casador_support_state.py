@@ -83,9 +83,12 @@ def _get_firewall_creds() -> Dict[str, Any]:
         timeout = max(3, int(timeout_raw))
     except (TypeError, ValueError):
         timeout = 10
-    fw_type = _get_config("hunter.firewall_type", "openwrt") or "openwrt"
-    if fw_type not in ("openwrt", "routeros"):
-        fw_type = "openwrt"
+    # 1 dic 2026 (auditoría de código): ya NO se normaliza un tipo
+    # desconocido a "openwrt" en silencio -- un typo o un vendor no
+    # contemplado debe quedar visible como lo que es, no hacerse pasar
+    # por un firewall soportado. El dispatch real de bloqueo/desbloqueo
+    # (casador_blocking.py::_fw_type) ya falla explícito ante esto.
+    fw_type = (_get_config("hunter.firewall_type", "openwrt") or "openwrt").strip().lower()
     return {
         "ip": _get_config("hunter.firewall_ip", ""),
         "user": _get_config("hunter.firewall_user", ""),

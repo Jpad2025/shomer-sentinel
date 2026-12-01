@@ -42,22 +42,44 @@ from app.backend.db import get_connection
 router = APIRouter()
 
 
+_FW_TYPES_SOPORTADOS = ("openwrt", "routeros")
+
+
 def _fw_type() -> str:
-    """Lee hunter.firewall_type desde system_state. Default: openwrt."""
-    t = _get_config("hunter.firewall_type", "openwrt") or "openwrt"
-    return t if t in ("openwrt", "routeros") else "openwrt"
+    """Lee hunter.firewall_type desde system_state, SIN normalizar valores
+    desconocidos a "openwrt" -- un typo o un vendor no contemplado (ej.
+    "fortinet", "pfsense") debe fallar explícito, no ejecutar comandos
+    iptables a ciegas contra un equipo que puede ser de otra marca.
+    (1 dic 2026, auditoría de código, hallazgo crítico Hunter #2.)"""
+    return (_get_config("hunter.firewall_type", "openwrt") or "openwrt").strip().lower()
+
+
+def _fw_type_error(fw_type: str) -> str:
+    return (
+        f"Tipo de firewall no soportado: {fw_type!r} "
+        f"(hunter.firewall_type debe ser {_FW_TYPES_SOPORTADOS})"
+    )
 
 
 async def _fw_block(ip: str) -> tuple[bool, str]:
-    return await (_routeros_block(ip) if _fw_type() == "routeros" else _mikrotik_block(ip))
+    t = _fw_type()
+    if t not in _FW_TYPES_SOPORTADOS:
+        return False, _fw_type_error(t)
+    return await (_routeros_block(ip) if t == "routeros" else _mikrotik_block(ip))
 
 
 async def _fw_unblock(ip: str) -> tuple[bool, str]:
-    return await (_routeros_unblock(ip) if _fw_type() == "routeros" else _mikrotik_unblock(ip))
+    t = _fw_type()
+    if t not in _FW_TYPES_SOPORTADOS:
+        return False, _fw_type_error(t)
+    return await (_routeros_unblock(ip) if t == "routeros" else _mikrotik_unblock(ip))
 
 
 async def _fw_sync_block(ip: str) -> tuple[bool, str]:
-    return await (_routeros_sync_block(ip) if _fw_type() == "routeros" else _mikrotik_sync_block(ip))
+    t = _fw_type()
+    if t not in _FW_TYPES_SOPORTADOS:
+        return False, _fw_type_error(t)
+    return await (_routeros_sync_block(ip) if t == "routeros" else _mikrotik_sync_block(ip))
 
 
 def _to_int(v: Any, default: int) -> int:
