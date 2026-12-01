@@ -223,16 +223,33 @@ CREATE TABLE IF NOT EXISTS users (
     created_at    TEXT DEFAULT (datetime('now'))
 );
 CREATE TABLE IF NOT EXISTS devices (
-    id              INTEGER PRIMARY KEY AUTOINCREMENT,
-    ip_address      TEXT NOT NULL,
-    name            TEXT,
-    device_type     TEXT,
-    ssh_user        TEXT,
-    ssh_pass        TEXT,
-    snmp_community  TEXT,
-    reboot_method   TEXT DEFAULT 'ssh',
-    no_reboot       INTEGER DEFAULT 0,
-    created_at      TEXT DEFAULT (datetime('now'))
+    id                      INTEGER PRIMARY KEY AUTOINCREMENT,
+    ip_address              TEXT NOT NULL,
+    name                    TEXT,
+    device_type             TEXT,
+    username                TEXT,
+    password                TEXT,
+    ssh_user                TEXT,
+    ssh_password            TEXT,
+    ssh_port                INTEGER,
+    snmp_community          TEXT,
+    snmp_community_write    TEXT,
+    reboot_method           TEXT DEFAULT 'ssh',
+    reboot_command          TEXT DEFAULT 'reboot',
+    reboot_cooldown_seconds INTEGER DEFAULT 300,
+    last_reboot_at          TEXT,
+    last_seen               TIMESTAMP,
+    status                  TEXT DEFAULT 'unknown',
+    location                TEXT,
+    is_active               BOOLEAN DEFAULT 1,
+    is_guest                INTEGER DEFAULT 0,
+    mac_address             TEXT,
+    brand                   TEXT,
+    model                   TEXT,
+    latency_ms              INTEGER,
+    notes                   TEXT,
+    created_at              DATETIME DEFAULT (datetime('now')),
+    updated_at              DATETIME
 );
 CREATE TABLE IF NOT EXISTS infra_nodes (
     id              INTEGER PRIMARY KEY AUTOINCREMENT,
