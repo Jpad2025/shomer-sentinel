@@ -867,7 +867,13 @@ async def _backup_linux(device: dict) -> dict:
         tags = ["--tag", f"device_{device_id}", "--tag", "ssh"]
         if dev_name_tag:
             tags += ["--tag", dev_name_tag]
-        r = subprocess.run(
+        # 1 dic 2026 (auditoría de código): subprocess.run bloqueante dentro
+        # de una función async -- hasta 1h (restic) congelando el único
+        # event loop de shomer-tools (Protector + Tracker comparten
+        # proceso). asyncio.to_thread es el mismo patrón ya usado en este
+        # archivo para _b2_list_snapshots_blocking/restore_snapshot/etc.
+        r = await asyncio.to_thread(
+            subprocess.run,
             [RESTIC_BIN, "-r", RESTIC_REPO, "backup", local_stage] + tags,
             capture_output=True, text=True, env=env, timeout=600,
         )
@@ -886,7 +892,7 @@ async def _backup_linux(device: dict) -> dict:
         _telegram(f"✅ <b>Protector — copia local OK</b>\nEquipo: <b>{name}</b> ({ip})"
                   + (f"\n{detail}" if detail else ""))
         if device.get('schedule_b2_enabled') and snap_id:
-            ok_b2 = _b2_copy_one_snapshot(snap_id)
+            ok_b2 = await asyncio.to_thread(_b2_copy_one_snapshot, snap_id)
             if ok_b2:
                 _telegram(f"☁️ <b>Protector — sync B2 OK</b>\nEquipo: <b>{name}</b> — snapshot subido a la nube.")
             else:
@@ -928,7 +934,8 @@ async def _backup_windows(device: dict) -> dict:
         finally:
             os.close(fd)
         os.chmod(cred_file, 0o600)
-        r = subprocess.run(
+        r = await asyncio.to_thread(
+            subprocess.run,
             ["sudo", "/usr/sbin/mount.cifs", f"//{ip}/{share}", mount_point,
              "-o", f"credentials={cred_file},uid=1000,gid=1000,vers=3.0"],
             capture_output=True, text=True, timeout=30,
@@ -957,7 +964,8 @@ async def _backup_windows(device: dict) -> dict:
         if dev_name_tag:
             tags += ["--tag", dev_name_tag]
         restic_timeout = 3600 if include_pattern else 600
-        r = subprocess.run(
+        r = await asyncio.to_thread(
+            subprocess.run,
             [RESTIC_BIN, "-r", RESTIC_REPO, "backup"] + targets + tags,
             capture_output=True, text=True, env=env, timeout=restic_timeout,
         )
@@ -976,7 +984,7 @@ async def _backup_windows(device: dict) -> dict:
         _telegram(f"✅ <b>Protector — copia local OK</b>\nEquipo: <b>{name}</b> ({ip})"
                   + (f"\n{detail}" if detail else ""))
         if device.get('schedule_b2_enabled') and snap_id:
-            ok_b2 = _b2_copy_one_snapshot(snap_id)
+            ok_b2 = await asyncio.to_thread(_b2_copy_one_snapshot, snap_id)
             if ok_b2:
                 _telegram(f"☁️ <b>Protector — sync B2 OK</b>\nEquipo: <b>{name}</b> — snapshot subido a la nube.")
             else:
@@ -989,6 +997,12 @@ async def _backup_windows(device: dict) -> dict:
         return {"success": False, "message": msg[:200]}
     finally:
         try:
+            # (no to_thread aquí: 15s máx, best-effort de limpieza -- el
+            # costo real de bloqueo está en mount.cifs/restic, ya arreglado
+            # arriba; envolver esto también interactúa mal con mocks de test
+            # basados en side_effect agotado -- StopIteration cruzando un
+            # Future de asyncio queda pendiente para siempre en vez de
+            # propagarse, verificado al reproducir el hang real).
             subprocess.run(["sudo", "/usr/bin/umount", "-l", mount_point], capture_output=True, timeout=15)
         except Exception:
             pass
