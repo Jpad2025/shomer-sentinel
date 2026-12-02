@@ -264,11 +264,23 @@ async def execute_hunter_block(
     # confirmada (Suricata no emite esto hoy), pero es la única barrera.
     try:
         import ipaddress as _ipaddress
-        _ipaddress.ip_address(ip)
+        parsed_ip = _ipaddress.ip_address(ip)
     except ValueError:
         return {
             "success": False,
             "detail": f"Formato de IP inválido: {ip!r}",
+            "_http_status": 400,
+        }
+    # 2 dic 2026 (auditoría de código): ip_address() acepta IPv6 válidas,
+    # pero ningún backend de firewall las soporta (_mikrotik_* usa iptables
+    # IPv4; _routeros_* opera sobre /ip firewall address-list, IPv4). Sin
+    # este chequeo, una alerta con src_ip IPv6 fallaba el comando remoto
+    # sin mensaje claro y contaba como fallo de circuit breaker en vez de
+    # avisar explícito que IPv6 no está soportado.
+    if parsed_ip.version == 6:
+        return {
+            "success": False,
+            "detail": "IPv6 no soportado por el firewall configurado (solo IPv4)",
             "_http_status": 400,
         }
 
@@ -597,6 +609,10 @@ async def block_ip(
 
 @router.post("/unblock")
 async def unblock_ip(body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
+    # 2 dic 2026 (auditoría de código): a diferencia de /block, esta ruta
+    # no llamaba _require_hunter() -- con el módulo Hunter deshabilitado
+    # para un sitio, igual se podía desbloquear una IP vía API.
+    _require_hunter()
     ip = (body.get("ip") or "").strip()
     if not ip:
         raise HTTPException(status_code=400, detail="IP requerida")
@@ -779,6 +795,10 @@ async def firewall_circuit_status(user=Depends(get_current_user)):
 
 @router.post("/firewall/reset")
 async def firewall_circuit_reset(user=Depends(get_current_user)):
+    # 2 dic 2026 (auditoría de código): mismo caso que /unblock -- resetear
+    # el circuit breaker es una acción real de Hunter, debe exigir el
+    # módulo habilitado igual que /block.
+    _require_hunter()
     _cb_record_success()
     return {"success": True, "message": "Circuit breaker reseteado — firewall habilitado"}
 
