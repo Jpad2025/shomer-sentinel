@@ -314,8 +314,6 @@ async def change_user_password(user_id: int, req: ChangePasswordRequest, current
         target = cur.fetchone()
         if not target:
             raise HTTPException(status_code=404, detail="Usuario no encontrado")
-        if target["username"] == "admin":
-            raise HTTPException(status_code=403, detail="La contraseña de este usuario no puede modificarse desde el panel")
         if current["role"] != "admin" and target["username"] != current["username"]:
             raise HTTPException(status_code=403, detail="Solo puedes cambiar tu propia contraseña")
         conn.execute("UPDATE users SET password_hash = ? WHERE id = ?", (_hash_password(req.password), user_id))
@@ -360,8 +358,6 @@ async def delete_user(user_id: int, current: dict = Depends(require_admin)):
         # sqlite3.Row: acceso por índice evita fallos si el nombre de columna varía
         t_username = target[1]
         t_role = target[2]
-        if t_username == "admin":
-            raise HTTPException(status_code=403, detail="Este usuario no puede eliminarse desde el panel")
         if t_username == current.get("username"):
             raise HTTPException(status_code=400, detail="No puedes eliminarte a ti mismo")
         cur2 = conn.execute("SELECT COUNT(*) AS n FROM users WHERE role='admin'")
