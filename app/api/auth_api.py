@@ -5,6 +5,7 @@ Rol: admin | operator. Endpoints sensibles exigen admin.
 import logging
 import os
 import hashlib
+import hmac
 import sqlite3
 from datetime import datetime, timedelta
 from typing import Optional
@@ -135,7 +136,10 @@ def _create_token(username: str, role: str) -> str:
         "bnonce": _BOOT_NONCE,
     }
     data = base64.urlsafe_b64encode(json.dumps(payload).encode()).decode()
-    sig = hashlib.sha256((JWT_SECRET + data).encode()).hexdigest()
+    # 2 dic 2026 (auditoría de código): sha256(secreto + datos) es la
+    # construcción clásicamente vulnerable a ataques de extensión de
+    # longitud -- HMAC es el diseño correcto para esto.
+    sig = hmac.new(JWT_SECRET.encode(), data.encode(), hashlib.sha256).hexdigest()
     return f"{data}.{sig}"
 
 
@@ -145,7 +149,10 @@ def _decode_token(token: str) -> Optional[dict]:
         if len(parts) != 2:
             return None
         data, sig = parts[0], parts[1]
-        if hashlib.sha256((JWT_SECRET + data).encode()).hexdigest() != sig:
+        expected_sig = hmac.new(JWT_SECRET.encode(), data.encode(), hashlib.sha256).hexdigest()
+        # hmac.compare_digest en vez de != -- comparación en tiempo constante,
+        # != corta en el primer byte distinto (canal lateral de tiempo).
+        if not hmac.compare_digest(expected_sig, sig):
             return None
         payload = json.loads(base64.urlsafe_b64decode(data.encode()).decode())
         if payload.get("exp", 0) < datetime.utcnow().timestamp():
