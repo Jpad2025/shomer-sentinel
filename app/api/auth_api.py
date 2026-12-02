@@ -292,8 +292,8 @@ async def create_user(req: CreateUserRequest, user: dict = Depends(require_admin
         raise HTTPException(status_code=400, detail="Rol inválido. Usa: admin | operator")
     if not req.username or len(req.username.strip()) < 3:
         raise HTTPException(status_code=400, detail="Usuario mínimo 3 caracteres")
-    if not req.password or len(req.password) < 4:
-        raise HTTPException(status_code=400, detail="Contraseña mínimo 4 caracteres")
+    if not req.password or len(req.password) < 6:
+        raise HTTPException(status_code=400, detail="Contraseña mínimo 6 caracteres")
     _ensure_users_table()
     conn = _get_conn()
     try:
@@ -312,8 +312,8 @@ async def create_user(req: CreateUserRequest, user: dict = Depends(require_admin
 @router.api_route("/users/{user_id}/password", methods=["PUT", "POST"])
 async def change_user_password(user_id: int, req: ChangePasswordRequest, current: dict = Depends(get_current_user)):
     """Cambia contraseña. PUT o POST (algunos proxies solo dejan pasar POST). Admin: cualquier usuario; operator: solo la suya."""
-    if not req.password or len(req.password) < 4:
-        raise HTTPException(status_code=400, detail="Contraseña mínimo 4 caracteres")
+    if not req.password or len(req.password) < 6:
+        raise HTTPException(status_code=400, detail="Contraseña mínimo 6 caracteres")
     _ensure_users_table()
     conn = _get_conn()
     try:
