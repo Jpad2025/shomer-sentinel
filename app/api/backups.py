@@ -142,7 +142,6 @@ async def sync_to_cloud_endpoint(
 
 # ── Backup Devices ─────────────────────────────────────────────────────────────
 
-import os
 import shutil
 import subprocess
 import sqlite3

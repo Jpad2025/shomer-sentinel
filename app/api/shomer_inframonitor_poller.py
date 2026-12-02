@@ -1709,7 +1709,13 @@ async def _poller_loop():
         while not stop.is_set():
             t0 = loop.time()
             try:
-                _sync_guardian_aps()
+                # 2 dic 2026 (auditoría de código): _sync_guardian_aps() hace
+                # un SELECT síncrono a SQLite en cada ciclo (30s) -- dentro
+                # del mismo proceso Guardian, puede chocar hasta
+                # busy_timeout=10s con otro escritor (Hunter/Protector/este
+                # mismo poller) y bloquear el event loop completo mientras
+                # tanto. asyncio.to_thread lo saca del loop.
+                await asyncio.to_thread(_sync_guardian_aps)
                 await _poll_fast_once()
             except Exception as e:
                 logger.error("infra poller fast error: %s", e)
@@ -1718,21 +1724,45 @@ async def _poller_loop():
 
     async def _snmp_loop():
         while not stop.is_set():
+            # 2 dic 2026 (auditoría de código): no compensaba su propia
+            # duración (a diferencia de _fast_loop) -- con switches SNMP
+            # lentos el intervalo real deriva hacia arriba sin que se note.
+            t0 = loop.time()
             try:
                 await _poll_snmp_once()
             except Exception as e:
                 logger.error("infra poller snmp error: %s", e)
-            await asyncio.sleep(max(1.0, SNMP_POLL_INTERVAL_SEC))
+            elapsed = loop.time() - t0
+            await asyncio.sleep(max(1.0, SNMP_POLL_INTERVAL_SEC - elapsed))
 
     await asyncio.gather(_fast_loop(), _snmp_loop())
 
 
-def start_inframonitor_poller():
+_poller_task: "asyncio.Task | None" = None
+
+
+def _poller_task_done(task: "asyncio.Task") -> None:
+    # 2 dic 2026 (auditoría de código): create_task() sin guardar referencia
+    # ni add_done_callback -- si _poller_loop() muriera por una excepción
+    # que escape sus propios try/except internos, nadie se enteraba más
+    # allá del log por defecto de asyncio. Esto lo deja explícito en nivel
+    # CRITICAL (el poller de Infra completo dejó de correr).
     global _poller_running
+    _poller_running = False
+    if task.cancelled():
+        return
+    exc = task.exception()
+    if exc is not None:
+        logger.critical("Inframonitor poller murió inesperadamente: %s", exc, exc_info=exc)
+
+
+def start_inframonitor_poller():
+    global _poller_running, _poller_task
     if _poller_running:
         return
     _poller_running = True
-    asyncio.create_task(_poller_loop())
+    _poller_task = asyncio.create_task(_poller_loop())
+    _poller_task.add_done_callback(_poller_task_done)
     logger.info(
         "Inframonitor poller iniciado (fast=%ss snmp=%ss)",
         FAST_POLL_INTERVAL_SEC, SNMP_POLL_INTERVAL_SEC,

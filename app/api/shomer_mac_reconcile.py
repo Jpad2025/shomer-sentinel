@@ -276,9 +276,21 @@ async def mac_reconcile_loop() -> None:
         await asyncio.sleep(MAC_RECONCILE_INTERVAL_SEC)
 
 
+def _mac_reconcile_task_done(task: "asyncio.Task") -> None:
+    # 2 dic 2026 (auditoría de código): mismo patrón sin referencia/callback
+    # que el poller de Inframonitor -- insurance barata dado que el loop ya
+    # tiene su propio try/except por ciclo.
+    if task.cancelled():
+        return
+    exc = task.exception()
+    if exc is not None:
+        logger.critical("mac_reconcile loop murió inesperadamente: %s", exc, exc_info=exc)
+
+
 def start_mac_reconcile_loop() -> None:
     loop = asyncio.get_event_loop()
-    loop.create_task(mac_reconcile_loop())
+    task = loop.create_task(mac_reconcile_loop())
+    task.add_done_callback(_mac_reconcile_task_done)
     # La subred se resuelve en cada ciclo (ver _resolve_subnet), no una vez al
     # arrancar -- se muestra la que resolvería AHORA solo como referencia; si
     # el sitio cambia de red después, este mensaje queda desactualizado pero
