@@ -286,7 +286,9 @@ def run_discovery_script(timeout: int = 300) -> bool:
             env=os.environ.copy(),
         )
         return proc.returncode in (0, None)
-    except (subprocess.TimeoutExpired, FileNotFoundError, Exception):
+    except Exception:
+        # Exception ya cubre TimeoutExpired y FileNotFoundError -- la tupla
+        # original era redundante (cosmético, auditoría de código 2 dic 2026).
         return False
 
 

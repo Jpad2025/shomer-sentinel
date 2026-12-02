@@ -70,11 +70,6 @@ def install_proxy_headers_middleware(app):
     app.add_middleware(ProxyHeadersMiddleware, trusted_hosts=trusted)
 
 
-def cookie_secure_default() -> bool:
-    """Fuerza cookie Secure vía entorno (útil sin proxy o para pruebas)."""
-    return _truthy("SHOMER_COOKIE_SECURE")
-
-
 def cookie_secure_for_request(request: Request) -> bool:
     """
     Cookie Secure si: SHOMER_COOKIE_SECURE=1, o bien proxy activo y el cliente llegó por HTTPS
