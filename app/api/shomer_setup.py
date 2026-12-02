@@ -80,7 +80,10 @@ def _setup_list_ipv4_interfaces() -> Tuple[List[Dict[str, Any]], Optional[str], 
 async def setup_detect_nics(user=Depends(get_current_user)):
     """
     Lista NICs con IPv4 y sugerencias de gestión/mirror (OEM por env).
-    Público — usado por el wizard de primera instalación.
+    Requiere login (Depends(get_current_user)) -- el docstring decía
+    "público" pero la ruta se endureció en algún momento sin actualizarlo
+    (auditoría de código, 2 dic 2026). Usado por el wizard de instalación,
+    ya logueado con la cuenta de fábrica.
     """
     rows, def_mgmt, def_mir = _setup_list_ipv4_interfaces()
     return {
@@ -96,7 +99,14 @@ async def setup_status(user=Depends(get_current_user)):
     """
     Verifica si el sistema necesita configuración inicial.
     Retorna needs_setup=True si no hay base.subnet en system_state.
-    Público (sin auth) para que /login pueda mostrar aviso de primera instalación.
+    Requiere login (Depends(get_current_user)) -- el docstring decía
+    "público" pero la ruta se endureció en algún momento sin actualizarlo
+    (auditoría de código, 2 dic 2026; tests/test_smoke_api.py confirma el
+    401 esperado como comportamiento intencional). Efecto real: el banner
+    de "primera instalación" en /login (login.html::loadSetupHint(), que
+    llama esta ruta ANTES de loguearse) nunca se muestra -- recibe 401 y
+    lo traga en un catch vacío. No bloquea la instalación (hay ruta
+    alterna para llegar a /setup), pero el aviso en pantalla está muerto.
     """
     subnet = get_config("base.subnet", None)
     try:

@@ -1260,6 +1260,14 @@ async def heartbeat(request: Request, user=Depends(get_current_user)):
         if not raw_id:
             raise HTTPException(status_code=400, detail="Se requiere node_id, ip o id")
         node_id = str(raw_id).strip()
+        # 2 dic 2026 (auditoría de código): a diferencia de /reboot/{ip},
+        # /reset_failures/{ip} y /node_maintenance/{ip} en este mismo
+        # archivo, esta ruta nunca validaba node_id contra
+        # ALLOWED_IP_PATTERN -- no explotable para SSH (esa validación
+        # real vive una capa más abajo en _run_ssh_reboot), pero sí
+        # permitía escribir claves Redis arbitrarias con cualquier string.
+        if not ALLOWED_IP_PATTERN.match(node_id):
+            raise HTTPException(status_code=400, detail="node_id/ip no válido")
 
         success = _normalize_success(payload)
         if not success:
