@@ -76,6 +76,16 @@ def _resolve_jwt_expire_hours() -> int:
 
 JWT_EXPIRE_HOURS = _resolve_jwt_expire_hours()
 
+# 4 dic 2026: cuenta de servicio del agente Telegram (SHOMER_USER/SHOMER_PASS
+# en /storage/shomer-agent/.env), separada del/los usuarios humanos "admin".
+# Antes el agente usaba literalmente el usuario "admin" -- cualquier admin que
+# cambiara esa contraseña (incluso por accidente, o sin saber que el agente la
+# usa) rompía la conexión del bot sin aviso (incidente real, 21 nov 2026).
+# Ahora cada sitio tiene su propia cuenta de servicio (configurable por si el
+# nombre cambia) y el panel la protege aquí -- el usuario "admin" humano queda
+# libre de cambiar su propia contraseña sin este riesgo.
+SHOMER_SERVICE_USERNAME = (os.environ.get("SHOMER_SERVICE_USERNAME") or "shomer_agent").strip().lower()
+
 # Nonce derivado del JWT_SECRET para que ambos procesos (8000/8001) compartan
 # el mismo valor y los tokens del proxy sean válidos en el servicio destino.
 # Cambiar JWT_SECRET rota el nonce e invalida todos los tokens activos.
@@ -321,6 +331,16 @@ async def change_user_password(user_id: int, req: ChangePasswordRequest, current
         target = cur.fetchone()
         if not target:
             raise HTTPException(status_code=404, detail="Usuario no encontrado")
+        if (target["username"] or "").strip().lower() == SHOMER_SERVICE_USERNAME:
+            raise HTTPException(
+                status_code=403,
+                detail=(
+                    f"'{target['username']}' es la cuenta de servicio del agente "
+                    "(SHOMER_USER/SHOMER_PASS) -- cambiarla aquí rompe la conexión "
+                    "del bot sin aviso. Actualiza primero SHOMER_USER/SHOMER_PASS "
+                    "en el agente y luego la contraseña directo en la base de datos."
+                ),
+            )
         if current["role"] != "admin" and target["username"] != current["username"]:
             raise HTTPException(status_code=403, detail="Solo puedes cambiar tu propia contraseña")
         conn.execute("UPDATE users SET password_hash = ? WHERE id = ?", (_hash_password(req.password), user_id))
@@ -367,6 +387,14 @@ async def delete_user(user_id: int, current: dict = Depends(require_admin)):
         t_role = target[2]
         if t_username == current.get("username"):
             raise HTTPException(status_code=400, detail="No puedes eliminarte a ti mismo")
+        if (t_username or "").strip().lower() == SHOMER_SERVICE_USERNAME:
+            raise HTTPException(
+                status_code=403,
+                detail=(
+                    f"'{t_username}' es la cuenta de servicio del agente "
+                    "(SHOMER_USER/SHOMER_PASS) -- eliminarla rompe la conexión del bot."
+                ),
+            )
         cur2 = conn.execute("SELECT COUNT(*) AS n FROM users WHERE role='admin'")
         rowc = cur2.fetchone()
         n_admins = int(rowc[0]) if rowc is not None else 0
