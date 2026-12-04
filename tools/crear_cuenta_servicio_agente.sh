@@ -71,8 +71,8 @@ echo "== 4/6 — reiniciando shomer-guardian y shomer-tools =="
 systemctl restart shomer-guardian shomer-tools
 sleep 3
 
-echo "== 5/6 — reiniciando shomer-agent =="
-docker restart shomer-agent
+echo "== 5/6 — recreando shomer-agent (docker restart NO vuelve a leer .env -- hace falta recrear el contenedor) =="
+(cd /storage/shomer-agent && docker compose up -d --force-recreate)
 sleep 5
 
 echo "== 6/6 — verificación =="
@@ -88,11 +88,20 @@ if [ "$NUEVA_CUENTA" -eq 1 ]; then
         | python3 -c "import sys,json; d=json.load(sys.stdin); print('OK, rol:', d.get('role')) if d.get('token') else print('FALLÓ:', d)"
 fi
 
+echo "--- variables realmente cargadas dentro del contenedor ---"
+docker exec shomer-agent env 2>/dev/null | grep -E "^SHOMER_USER=|^SHOMER_PASS="
+
 echo "--- logs del agente (últimas 15 líneas) ---"
 docker logs shomer-agent --tail 15
 
 echo ""
-echo "Listo. Si el agente arrancó sin errores de login (401/auth), el cambio quedó aplicado."
+CARGADO=$(docker exec shomer-agent printenv SHOMER_USER 2>/dev/null)
+if [ "$CARGADO" = "$SERVICE_USER" ]; then
+    echo "Listo. El contenedor ya corre con SHOMER_USER=${SERVICE_USER}."
+else
+    echo "¡OJO! El contenedor sigue reportando SHOMER_USER=${CARGADO:-?} (esperado: ${SERVICE_USER})."
+    echo "Revisa 'docker compose up -d --force-recreate' en /storage/shomer-agent a mano."
+fi
 if [ "$NUEVA_CUENTA" -eq 1 ]; then
     echo "Contraseña generada para '${SERVICE_USER}' (guárdala, no se vuelve a mostrar): ${PASSWORD}"
 fi
