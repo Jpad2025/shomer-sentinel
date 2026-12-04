@@ -4,6 +4,7 @@ Sin FastAPI. Rutas de scripts relativas a la raíz del proyecto (app/api → ../
 """
 from __future__ import annotations
 
+import fcntl
 import json
 import logging
 import os
@@ -15,13 +16,13 @@ import time
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
-from app.backend.db import DB_PATH, connect, get_connection_inventory
-from app.api.tracker_db_schema import ensure_assets_table, ensure_network_credentials
-
 logger = logging.getLogger(__name__)
 
 _REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 SCANNER_PATH = os.path.join(_REPO_ROOT, "app", "scripts", "scanner.py")
+# Usada por tracker.py para validar que el script existe antes de escanear --
+# no confundir con app/backend/scripts/discovery.py (archivo distinto, muerto,
+# removido 4 dic 2026; este es app/scripts/discovery.py, el que sí corre).
 DISCOVERY_SCRIPT_PATH = os.path.join(_REPO_ROOT, "app", "scripts", "discovery.py")
 VENV_PYTHON = os.path.join(_REPO_ROOT, "venv", "bin", "python")
 TRACKER_LOG = "/var/log/shomer/tracker.log"
@@ -29,6 +30,14 @@ SCANNER_LOG = "/var/log/shomer/scanner.log"
 
 SCAN_LOCK_FILE = "/tmp/shomer_scanner.pid"
 SCAN_STATUS_FILE = "/tmp/shomer_scanner_status.json"
+# 4 dic 2026 (auditoría Tracker, pendiente de condición de carrera): protege
+# solo la SECCIÓN CRÍTICA de _acquire_scan_lock() (ver abajo). shomer-tools
+# corre con --workers 2 -- dos requests casi simultáneas (doble clic, panel +
+# otra pestaña) podían pasar ambas el chequeo "¿hay lock?" antes de que
+# cualquiera escribiera el suyo, lanzando dos scanner.py concurrentes sobre
+# la misma red. flock es un lock de kernel, válido entre procesos del mismo
+# host (a diferencia de un threading.Lock, que no cruza procesos).
+_SCAN_ACQUIRE_LOCKFILE = "/tmp/shomer_scanner_acquire.lock"
 # 7 sep 2026 (auditoría Tracker): _acquire_scan_lock() escribe pid=0 como
 # marcador provisional hasta que Popen lanza el scanner.py real -- toma 1-3s
 # en aparecer para pgrep (execve + import de tracker/extractor.py, 57KB).
@@ -101,6 +110,20 @@ def _find_scanner_pid() -> Optional[int]:
 
 def _acquire_scan_lock(mode: str) -> bool:
     """Reserva escaneo. Retorna False si ya hay scanner.py o lock válido activo."""
+    lock_fd = os.open(_SCAN_ACQUIRE_LOCKFILE, os.O_CREAT | os.O_RDWR, 0o644)
+    try:
+        # Bloqueante a propósito: la sección crítica es un pgrep + un par de
+        # stats + un write, nunca el escaneo en sí -- el peor caso de espera
+        # es del orden de milisegundos, no del timeout de 3s de _find_scanner_pid.
+        fcntl.flock(lock_fd, fcntl.LOCK_EX)
+        return _acquire_scan_lock_sin_candado(mode)
+    finally:
+        fcntl.flock(lock_fd, fcntl.LOCK_UN)
+        os.close(lock_fd)
+
+
+def _acquire_scan_lock_sin_candado(mode: str) -> bool:
+    """Cuerpo real de _acquire_scan_lock(), ya dentro del flock -- no llamar directo."""
     live = _find_scanner_pid()
     if live:
         return False
@@ -272,50 +295,6 @@ async def kill_scan_with_retry() -> bool:
     return kill_scan()
 
 
-def run_discovery_script(timeout: int = 300) -> bool:
-    """Ejecuta app/scripts/discovery.py (ARP + ping). Escribe en network_monitor.db."""
-    if not os.path.isfile(DISCOVERY_SCRIPT_PATH):
-        return False
-    try:
-        proc = subprocess.run(
-            [VENV_PYTHON, DISCOVERY_SCRIPT_PATH],
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            cwd=_REPO_ROOT,
-            env=os.environ.copy(),
-        )
-        return proc.returncode in (0, None)
-    except Exception:
-        # Exception ya cubre TimeoutExpired y FileNotFoundError -- la tupla
-        # original era redundante (cosmético, auditoría de código 2 dic 2026).
-        return False
-
-
-def read_discovered_devices(network_db_path: Optional[str] = None) -> List[Dict[str, Any]]:
-    """Lee discovered_devices de network_monitor.db (ip, mac, hostname, vendor)."""
-    path = network_db_path or DB_PATH
-    if not os.path.isfile(path):
-        return []
-    conn = connect(timeout=15, check_same_thread=False)
-    try:
-        cur = conn.execute(
-            """
-            SELECT ip_address AS ip, mac_address AS mac, hostname, vendor
-            FROM discovered_devices
-            WHERE ip_address IS NOT NULL AND ip_address != ''
-              AND mac_address IS NOT NULL AND mac_address != ''
-            ORDER BY last_seen DESC
-            """
-        )
-        rows = cur.fetchall()
-        return [dict(r) for r in rows]
-    except sqlite3.OperationalError:
-        return []
-    finally:
-        conn.close()
-
-
 def enrich_hostname_nmap(ips: List[str], timeout_sec: int = 90) -> Dict[str, str]:
     """Hostname por IP con nmap -sn. Devuelve dict ip -> hostname."""
     if not ips:
@@ -366,43 +345,6 @@ def vendor_from_oui(mac: str) -> str:
         "001B63": "Netgear", "F4F26D": "TP-Link", "50C7BF": "TP-Link",
     }
     return _oui_map.get(oui, "")
-
-
-def sync_discovered_to_inventory(devices: List[Dict[str, Any]]) -> int:
-    """
-    Inserta o actualiza assets en inventory.db desde dispositivos descubiertos.
-    Preserva columnas existentes; actualiza ip, hostname, vendor, last_audit.
-    """
-    if not devices:
-        return 0
-    now = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
-    with get_connection_inventory(timeout=30) as conn:
-        ensure_network_credentials(conn)
-        ensure_assets_table(conn)
-        count = 0
-        for d in devices:
-            mac = (d.get("mac") or "").strip()
-            ip = (d.get("ip") or "").strip()
-            hostname = (d.get("hostname") or "").strip() or None
-            vendor = (d.get("vendor") or "").strip() or None
-            if not mac or not ip:
-                continue
-            cur = conn.execute("SELECT mac FROM assets WHERE mac = ?", (mac,))
-            row = cur.fetchone()
-            if row:
-                conn.execute(
-                    "UPDATE assets SET ip = ?, hostname = COALESCE(?, hostname), vendor = COALESCE(?, vendor), last_audit = ? WHERE mac = ?",
-                    (ip, hostname, vendor, now, mac),
-                )
-            else:
-                conn.execute(
-                    """INSERT INTO assets (mac, ip, hostname, vendor, last_audit)
-                       VALUES (?, ?, ?, ?, ?)""",
-                    (mac, ip, hostname, vendor, now),
-                )
-            count += 1
-        conn.commit()
-        return count
 
 
 def run_inventory_quick_scan_background(targets: Optional[str] = None) -> None:
