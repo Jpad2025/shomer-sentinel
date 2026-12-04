@@ -865,12 +865,12 @@ async def firewall_sync(user=Depends(get_current_user)):
     for row in rows:
         ip = row["ip"]
         ok, msg = await _fw_sync_block(ip)
+        cb_abierto = (not ok) and ("circuito abierto" in msg.lower() or "unreachable" in msg.lower())
         if ok:
             synced += 1
-        elif "circuito abierto" in msg.lower() or "unreachable" in msg.lower():
+        elif cb_abierto:
             skipped += 1
             errors.append({"ip": ip, "error": msg})
-            break  # CB abierto — no seguir intentando el resto
         else:
             failed += 1
             errors.append({"ip": ip, "error": msg})
@@ -889,6 +889,14 @@ async def firewall_sync(user=Depends(get_current_user)):
             # sin ningún rastro de que la escritura a BD falló.
             _log.warning("firewall_sync: no se pudo actualizar firewall_blocked para %s: %s", ip, e)
             errors.append({"ip": ip, "error": f"Sync OK pero no se pudo guardar en BD: {e}"})
+
+        if cb_abierto:
+            # 3 dic 2026 (auditoría Hunter, pendiente cosmético): el break iba
+            # ANTES del UPDATE -- la IP cuyo intento abrió el circuit breaker
+            # nunca actualizaba su firewall_blocked, quedando con el valor
+            # previo (típicamente 1) en el panel ("✔ red") aunque este intento
+            # de sync falló. Ahora el UPDATE corre primero y el break después.
+            break  # CB abierto — no seguir intentando el resto
 
     total = len(rows)
     cb_open = skipped > 0
